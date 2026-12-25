@@ -168,3 +168,18 @@ def test_reindex_finds_pdfs_whatever_the_case_of_the_extension(index_service, tm
     folder.mkdir()
     shutil.copy(POLICY_PDF, folder / "UPPER.PDF")
     assert [r.file_name for r in index_service.reindex_all([folder])] == ["UPPER.PDF"]
+
+
+def test_prune_is_skipped_when_a_source_folder_is_missing(index_service, tmp_path):
+    """An unmounted volume must not be read as 'every document was deleted'."""
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    shutil.copy(POLICY_PDF, folder / "a.pdf")
+    index_service.reindex_all([folder], prune=True)
+    assert len(index_service.catalog.list_documents()) == 1
+    index_service.reindex_all([tmp_path / "not-mounted"], prune=True)
+    assert len(index_service.catalog.list_documents()) == 1
+    (folder / "a.pdf").unlink()
+    index_service.reindex_all([folder], prune=True)
+    assert index_service.catalog.list_documents() == []
+    assert index_service.vector_store.count() == 0

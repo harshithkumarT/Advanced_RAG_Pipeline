@@ -18,6 +18,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
+from app.api.jobs import Job, JobRunner
 from app.config import Settings, get_settings
 from app.generation.llm import GenerationError
 from app.models import DocumentRecord
@@ -118,6 +119,7 @@ class _Components:
 def create_app(settings: Settings | None = None, pipeline=None, index=None) -> FastAPI:
     settings = settings or get_settings()
     parts = _Components(settings, pipeline, index)
+    jobs = JobRunner()
     _configure_logging()
 
     @asynccontextmanager
@@ -126,8 +128,10 @@ def create_app(settings: Settings | None = None, pipeline=None, index=None) -> F
         # (and the container only turns healthy) once a question can be answered fast.
         started = time.perf_counter()
         await run_in_threadpool(lambda: parts.pipeline.retriever.warm())
+        settings.uploads_dir.mkdir(parents=True, exist_ok=True)
         _log("ready", warmup_ms=round((time.perf_counter() - started) * 1000))
         yield
+        jobs.shutdown()
 
     app = FastAPI(title="Internal Docs Assistant", version="1.0.0", lifespan=lifespan)
     app.add_middleware(
@@ -209,10 +213,25 @@ def create_app(settings: Settings | None = None, pipeline=None, index=None) -> F
 
     @app.get("/api/documents")
     def list_documents() -> list[DocumentRecord]:
-        return parts.index.catalog.list_documents()
+        waiting = [
+            DocumentRecord(
+                doc_id=f"job-{job.job_id}", file_name=job.file_name or "", sha256="", pages=0, chunks=0,
+                status="pending", indexed_at=job.created_at,
+            )
+            for job in jobs.pending("upload")
+        ]
+        return waiting + parts.index.catalog.list_documents()
 
-    @app.post("/api/documents", status_code=201)
-    def upload_document(file: UploadFile = File(...)) -> DocumentRecord:
+    @app.get("/api/documents/jobs/{job_id}")
+    def get_job(job_id: str) -> Job:
+        job = jobs.get(job_id)
+        if job is None:
+            raise HTTPException(404, "No such job.")
+        return job
+
+    @app.post("/api/documents", status_code=202)
+    def upload_document(file: UploadFile = File(...)) -> Job:
+        """Store the upload and index it in the background; poll the returned job."""
         original = file.filename or ""
         if not original.lower().endswith(".pdf"):
             raise HTTPException(400, "Only PDF files can be uploaded.")
@@ -236,13 +255,21 @@ def create_app(settings: Settings | None = None, pipeline=None, index=None) -> F
                     out.write(block)
             if size == 0:
                 raise HTTPException(400, "The file is empty.")
-            # Index first; the stored copy is replaced only by a version that works.
-            record = parts.index.ingest_file(incoming, file_name=name)
-            if record.status == "indexed":
-                incoming.replace(target)
-            return record
-        finally:
+        except BaseException:
             incoming.unlink(missing_ok=True)
+            raise
+
+        def index_upload() -> dict:
+            try:
+                # Index first; the stored copy is replaced only by a version that works.
+                record = parts.index.ingest_file(incoming, file_name=name)
+                if record.status == "indexed":
+                    incoming.replace(target)
+                return {"record": record}
+            finally:
+                incoming.unlink(missing_ok=True)
+
+        return jobs.submit("upload", index_upload, file_name=name)
 
     @app.delete("/api/documents/{doc_id}", status_code=204)
     def delete_document(doc_id: str) -> Response:
@@ -252,9 +279,15 @@ def create_app(settings: Settings | None = None, pipeline=None, index=None) -> F
         (settings.uploads_dir / safe_file_name(record.file_name)).unlink(missing_ok=True)
         return Response(status_code=204)
 
-    @app.post("/api/documents/reindex")
-    def reindex() -> list[DocumentRecord]:
-        return parts.index.reindex_all([settings.data_dir, settings.uploads_dir])
+    @app.post("/api/documents/reindex", status_code=202)
+    def reindex() -> Job:
+        """Bring the index in line with the PDFs on disk, in the background."""
+        settings.uploads_dir.mkdir(parents=True, exist_ok=True)
+
+        def work() -> dict:
+            return {"records": parts.index.reindex_all([settings.data_dir, settings.uploads_dir], prune=True)}
+
+        return jobs.submit("reindex", work)
 
     feedback_lock = threading.Lock()
 

@@ -78,6 +78,6 @@ class DocumentRecord(BaseModel):
     sha256: str
     pages: int
     chunks: int
-    status: Literal["indexed", "failed"]
+    status: Literal["pending", "indexed", "failed"]  # "pending" exists only in API listings
     error: str | None = None
     indexed_at: str
