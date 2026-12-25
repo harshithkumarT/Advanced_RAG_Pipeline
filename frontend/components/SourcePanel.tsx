@@ -7,6 +7,14 @@ import type { SourceRef } from "@/lib/types";
 export default function SourcePanel({ source, onClose }: { source: SourceRef; onClose: () => void }) {
   const closeRef = useRef<HTMLButtonElement>(null);
 
+  // Remember what opened the panel and hand focus back to it on close.
+  useEffect(() => {
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    return () => {
+      if (opener?.isConnected) opener.focus();
+    };
+  }, []);
+
   useEffect(() => {
     closeRef.current?.focus();
     const onKey = (event: KeyboardEvent) => {

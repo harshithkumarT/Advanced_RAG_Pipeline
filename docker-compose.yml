@@ -11,7 +11,7 @@ services:
     environment:
       CORS_ORIGINS: '["http://localhost:3000"]'
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"   # this machine only; browsers reach the API through the web app
     volumes:
       - chroma:/srv/chroma_db
       - storage:/srv/storage

@@ -24,9 +24,20 @@ export type DocumentRecord = {
   sha256: string;
   pages: number;
   chunks: number;
-  status: "indexed" | "failed";
+  status: "pending" | "indexed" | "failed";
   error: string | null;
   indexed_at: string;
+};
+
+export type Job = {
+  job_id: string;
+  kind: "upload" | "reindex";
+  status: "pending" | "done" | "failed";
+  file_name: string | null;
+  created_at: string;
+  record: DocumentRecord | null;
+  records: DocumentRecord[] | null;
+  error: string | null;
 };
 
 export type Turn = { role: "user" | "assistant"; content: string };

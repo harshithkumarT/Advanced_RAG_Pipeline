@@ -48,7 +48,7 @@ docker compose up --build
 ```
 
 - Web UI: http://localhost:3000
-- API health: http://localhost:8000/api/health
+- API health: http://localhost:8000/api/health (reachable from this machine only)
 
 Open **Documents** and choose **Re-index all** to load the two sample PDFs in `backend/data/`,
 or upload your own. Both models are baked into the API image, so start-up needs no
@@ -99,9 +99,10 @@ It is read at build time.
 | --- | --- |
 | `POST /api/chat` | Server-sent events: `trace`, `status`, then `answer` or `error`, then `done` |
 | `GET /api/documents` | Indexed documents |
-| `POST /api/documents` | Upload a PDF (multipart field `file`) |
+| `POST /api/documents` | Upload a PDF (multipart field `file`). Returns a job; indexing runs in the background |
 | `DELETE /api/documents/{doc_id}` | Remove a document |
-| `POST /api/documents/reindex` | Index new or changed PDFs in `backend/data/` and the uploads folder |
+| `POST /api/documents/reindex` | Returns a job that indexes new or changed PDFs in `backend/data/` and the uploads folder, and removes documents whose file is gone |
+| `GET /api/documents/jobs/{job_id}` | Progress of an upload or re-index: `pending`, `done` or `failed` |
 | `POST /api/feedback` | Record a thumbs up or down for an answer |
 | `GET /api/health` | Document and passage counts, whether a model key is configured |
 
@@ -126,6 +127,13 @@ docker build --target dev -t ragdocs-dev backend
 docker run --rm -v "$PWD/backend:/srv" -v ragdocs-models:/models -w /srv ragdocs-dev python -m pytest
 docker run --rm -v "$PWD/backend:/srv" -v ragdocs-models:/models -w /srv ragdocs-dev python -m pytest -m models
 ```
+
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on every pull request and on pushes to `main`: backend
+tests, retrieval quality with the real models, the retrieval eval thresholds, and the
+frontend lint, tests and build. The Ragas run is not part of it because it needs a
+Gemini key.
 
 ## Evaluation
 
@@ -190,9 +198,7 @@ docker-compose.yml   runs both
 - Section headings are detected from bold or larger type. PDFs without that signal
   fall back to a wording-based guess, which is less reliable.
 - A document removed in the UI but still present in `backend/data/` returns on the next
-  re-index, and deleting a PDF from disk does not remove it from the index; use
-  **Remove** on the Documents page.
-- Uploads and re-indexing run inside the request. A very large PDF can outlast the
-  2-minute proxy timeout: indexing still completes, but the page reports a failure
-  until it is reloaded.
+  re-index. Deleting a PDF from disk removes it from the index on the next re-index.
+- Indexing jobs are kept in memory and run one at a time. A restart forgets a job in
+  progress; choose **Re-index all** afterwards.
 - Uploading a file with the same name as an existing document replaces it.

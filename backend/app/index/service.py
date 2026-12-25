@@ -118,15 +118,24 @@ class IndexService:
                 self._rebuild_bm25()
             return True
 
-    def reindex_all(self, folders: list[Path]) -> list[DocumentRecord]:
+    def reindex_all(self, folders: list[Path], prune: bool = False) -> list[DocumentRecord]:
         """Index every new or changed PDF in `folders` (unchanged files are skipped).
-        Documents whose file has gone are left alone; remove those explicitly."""
-        records = []
-        for folder in folders:
-            folder = Path(folder)
-            if not folder.is_dir():
-                continue
+
+        With `prune`, documents whose file is no longer in any folder are removed too.
+        Pruning is skipped when a folder is missing: an unmounted volume must not be
+        mistaken for "every document was deleted"."""
+        folders = [Path(folder) for folder in folders]
+        present = [folder for folder in folders if folder.is_dir()]
+        records, seen = [], set()
+        for folder in present:
             pdfs = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == ".pdf"]
             for pdf in sorted(pdfs, key=lambda p: p.name.lower()):
+                seen.add(pdf.name)
                 records.append(self.ingest_file(pdf))
+
+        if prune and len(present) == len(folders):
+            for document in self.catalog.list_documents():
+                if document.file_name not in seen:
+                    log.info("pruning %s: its file is gone", document.file_name)
+                    self.delete(document.doc_id)
         return records

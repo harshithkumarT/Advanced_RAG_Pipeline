@@ -31,6 +31,11 @@ export default function DocumentsManager() {
     };
   }, []);
 
+  // Refresh the table without disturbing the status line (used while a job runs).
+  const showCurrent = () => {
+    listDocuments().then(setDocuments, () => undefined);
+  };
+
   const run = async (label: string, action: () => Promise<string | null>) => {
     setWorking(label);
     setError(null);
@@ -58,7 +63,8 @@ export default function DocumentsManager() {
       const failed: string[] = [];
       for (const file of list) {
         try {
-          const record = await uploadDocument(file);
+          setWorking(list.length === 1 ? `Indexing ${file.name}…` : `Indexing ${file.name} (${list.indexOf(file) + 1} of ${list.length})…`);
+          const record = await uploadDocument(file, showCurrent);
           if (record.status === "failed") failed.push(`${file.name}: ${record.error}`);
         } catch (problem) {
           failed.push(`${file.name}: ${(problem as Error).message}`);
@@ -80,7 +86,8 @@ export default function DocumentsManager() {
   const reindex = () =>
     void run("Re-indexing…", async () => {
       const rows = await reindexDocuments();
-      return `Checked ${rows.length} file${rows.length === 1 ? "" : "s"}. Unchanged files were skipped.`;
+      // (documents whose file was deleted are removed by the same pass)
+      return `Checked ${rows.length} file${rows.length === 1 ? "" : "s"}. Unchanged files were skipped; documents whose file is gone were removed.`;
     });
 
   return (
@@ -151,6 +158,8 @@ export default function DocumentsManager() {
                   <td>
                     {record.status === "indexed" ? (
                       <span className="badge ok">Indexed</span>
+                    ) : record.status === "pending" ? (
+                      <span className="badge wait">Indexing…</span>
                     ) : (
                       <>
                         <span className="badge bad">Failed</span>
@@ -160,9 +169,11 @@ export default function DocumentsManager() {
                   </td>
                   <td className="muted">{when(record.indexed_at)}</td>
                   <td>
-                    <button type="button" className="ghost small" disabled={working !== null} onClick={() => remove(record)}>
-                      Remove
-                    </button>
+                    {record.status !== "pending" && (
+                      <button type="button" className="ghost small" disabled={working !== null} onClick={() => remove(record)}>
+                        Remove
+                      </button>
+                    )}
                   </td>
                 </tr>
               ))}

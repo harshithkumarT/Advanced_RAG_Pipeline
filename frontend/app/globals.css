@@ -561,6 +561,11 @@ tbody tr:last-child > * {
   background: var(--ok-soft);
 }
 
+.badge.wait {
+  color: var(--text);
+  background: var(--accent-soft);
+}
+
 .badge.bad {
   color: var(--bad);
   background: var(--bad-soft);
