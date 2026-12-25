@@ -26,7 +26,12 @@ class Settings(BaseSettings):
     fetch_k: int = 20  # candidates per search, and fused candidates sent to the reranker
     final_k: int = 5  # reranked chunks kept before expanding to sections
     context_char_budget: int = 6000
-    abstain_threshold: float = 0.0  # cross-encoder logit; below this the pipeline refuses
+    # Cross-encoder logit of the best passage; below this the pipeline refuses without
+    # calling the model. Measured on evals/dataset.jsonl with the models above
+    # (2026-12-25): lowest answerable question scored 2.48, highest unanswerable -5.59.
+    # -1.5 is the midpoint. Re-measure with `python -m evals.retrieval_eval` when the
+    # corpus or either model changes.
+    abstain_threshold: float = -1.5
 
     max_upload_mb: int = 25
     cors_origins: list[str] = ["http://localhost:3000"]
