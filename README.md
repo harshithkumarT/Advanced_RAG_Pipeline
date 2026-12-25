@@ -4,7 +4,7 @@ Ask questions about internal company documents and get answers in which every
 sentence is checked against the passage it cites. When the documents do not
 cover a question, the assistant says so instead of guessing.
 
-- **Backend:** Python, FastAPI, LangChain, ChromaDB, BM25, a cross-encoder reranker, Google Gemini
+- **Backend:** Python, FastAPI, LangChain, ChromaDB, BM25, a cross-encoder reranker, Google Gemini or Groq
 - **Frontend:** Next.js (App Router, TypeScript)
 - **Evals:** Ragas, plus retrieval metrics that need no language model
 
@@ -43,7 +43,7 @@ score is the measure of that.
 ## Run it with Docker
 
 ```bash
-cp backend/.env.example backend/.env        # then set GEMINI_API_KEY
+cp backend/.env.example backend/.env        # then set GEMINI_API_KEY (or LLM_PROVIDER=groq and GROQ_API_KEY)
 docker compose up --build
 ```
 
@@ -60,7 +60,7 @@ network access; the API starts listening once they are loaded (about 20 seconds)
 cd backend
 python -m venv .venv
 .venv/bin/pip install -r requirements-dev.txt        # Windows: .venv\Scripts\pip
-cp .env.example .env                                  # set GEMINI_API_KEY
+cp .env.example .env                                  # set GEMINI_API_KEY, or LLM_PROVIDER=groq and GROQ_API_KEY
 .venv/bin/uvicorn app.api.main:app --port 8000
 ```
 
@@ -82,11 +82,16 @@ Set in `backend/.env` or the environment.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `GEMINI_API_KEY` | none | Required for answers and for the Ragas evaluation |
+| `LLM_PROVIDER` | `gemini` | Who writes the answers: `gemini` or `groq` |
+| `LLM_TIMEOUT_S` | `30` | Time limit per model request |
+| `GEMINI_API_KEY` | none | Required when the provider is `gemini` |
 | `GEMINI_MODEL` | `gemini-3.8-flash` | Model used for answers and for rewriting follow-up questions |
 | `GEMINI_FALLBACK_MODEL` | `gemini-3.5-flash-lite` | Used for the second attempt when the main model fails or is overloaded |
-| `GEMINI_TIMEOUT_S` | `30` | Time limit per model request |
-| `JUDGE_MODEL` | same as `GEMINI_MODEL` | Model that scores answers in the Ragas evaluation |
+| `GROQ_API_KEY` | none | Required when the provider is `groq` |
+| `GROQ_MODEL` | `openai/gpt-oss-120b` | Same role as `GEMINI_MODEL`, for Groq |
+| `GROQ_FALLBACK_MODEL` | `openai/gpt-oss-20b` | Same role as `GEMINI_FALLBACK_MODEL`, for Groq |
+| `JUDGE_PROVIDER` | same as `LLM_PROVIDER` | Provider of the model that scores answers in the Ragas evaluation |
+| `JUDGE_MODEL` | that provider's main model | Model that scores answers in the Ragas evaluation |
 | `ABSTAIN_THRESHOLD` | `-1.5` | Reranker score below which the assistant refuses |
 | `CHROMA_DIR` | `chroma_db` | Vector index |
 | `STORAGE_DIR` | `storage` | Catalog, uploads, feedback log |
@@ -136,7 +141,7 @@ docker run --rm -v "$PWD/backend:/srv" -v ragdocs-models:/models -w /srv ragdocs
 `.github/workflows/ci.yml` runs on every pull request and on pushes to `main`: backend
 tests, retrieval quality with the real models, the retrieval eval thresholds, and the
 frontend lint, tests and build. The Ragas run is not part of it because it needs a
-Gemini key.
+model API key.
 
 ## Evaluation
 
@@ -146,7 +151,7 @@ and the section that contains each) and 8 plausible questions they do not answer
 ```bash
 cd backend
 python -m evals.retrieval_eval     # no API key needed
-python -m evals.run_ragas          # needs GEMINI_API_KEY; --limit N for a quick run
+python -m evals.run_ragas          # needs the provider's API key; --limit N for a quick run
 ```
 
 With Docker (the key is read from `backend/.env`; the index is built inside the
@@ -159,9 +164,12 @@ docker run --rm -v "$PWD/backend:/srv" -v ragdocs-models:/models -w /srv \
 ```
 
 `run_ragas` makes a few hundred model requests for the whole dataset (one answer plus
-about ten judge calls per question). A free-tier Gemini key has a per-model daily
-request cap far below that (20 a day for `gemini-3.8-flash` when this was written), so
-a full run needs a paid key. Short per-minute limits are waited out automatically; when
+about ten judge calls per question). Free-tier keys have per-model daily caps below
+that: 20 requests a day for `gemini-3.8-flash`, and 100 requests and 200K tokens a day
+for Groq's `openai/gpt-oss-120b`, when this was written. A full run therefore needs a
+paid key, or several days of `--limit` runs. Answers and judging can use different
+providers or models (`JUDGE_PROVIDER`, `JUDGE_MODEL`), which gives each its own
+allowance. Scores from different judge models are not comparable with each other. Short per-minute limits are waited out automatically; when
 the daily cap is reached the run stops at once, saves what it has, and exits with
 code 3 instead of reporting the missing scores as failures.
 
@@ -169,7 +177,7 @@ code 3 instead of reporting the missing scores as failures.
   how high it ranks (MRR), and how often the refusal gate makes the right call.
 - **`run_ragas`** runs every question through the full pipeline and scores
   faithfulness, answer relevancy, context precision and context recall with Ragas,
-  using Gemini as the judge. It also reports refusal accuracy on final answers and
+  using the judge model. It also reports refusal accuracy on final answers and
   citation validity. Details are written to `backend/evals/results/`.
 
 Both exit non-zero when a metric is below `backend/evals/thresholds.json`, so they can gate a release.

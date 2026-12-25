@@ -14,3 +14,4 @@ sentence-transformers==6.3.0
 rank-bm25==0.2.2
 pypdf==7.4.2
 google-genai==3.12.0
+openai==3.76.1  # Groq is reached through its OpenAI-compatible API

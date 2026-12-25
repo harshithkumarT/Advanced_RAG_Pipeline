@@ -6,7 +6,7 @@ services:
       context: ./backend
       target: runtime
     env_file:
-      - path: ./backend/.env   # GEMINI_API_KEY lives here; the stack still starts without it
+      - path: ./backend/.env   # the model API key lives here; the stack still starts without it
         required: false
     environment:
       CORS_ORIGINS: '["http://localhost:3000"]'
