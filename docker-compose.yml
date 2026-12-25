@@ -3,11 +3,12 @@
 services:
   api:
     build:
-      context: .
+      context: ./backend
       target: runtime
+    env_file:
+      - path: ./backend/.env   # GEMINI_API_KEY lives here; the stack still starts without it
+        required: false
     environment:
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
       CORS_ORIGINS: '["http://localhost:3000"]'
     ports:
       - "8000:8000"
@@ -18,7 +19,7 @@ services:
 
   web:
     build:
-      context: ./web
+      context: ./frontend
       args:
         BACKEND_URL: http://api:8000
     depends_on:

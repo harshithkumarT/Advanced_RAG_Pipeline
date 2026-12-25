@@ -31,31 +31,43 @@ Three things keep answers grounded:
    source number and a quote copied from that source.
 3. **Verification in code.** A quote counts only if it appears in the cited source
    (ignoring line breaks, spacing, hyphenation across lines, curly quotes and case).
-   Claims with no surviving quote are removed. If none survive, the answer is a refusal.
+   The sentence itself is then compared with the passages it cites: every number,
+   e-mail address and path in it must occur there, and so must at least half of its
+   meaningful words. Sentences that fail are removed. If none survive, the answer is a
+   refusal.
+
+These checks are lexical. They stop invented figures and off-topic sentences, but they
+cannot prove that a paraphrase means the same as its source; the Ragas faithfulness
+score is the measure of that.
 
 ## Run it with Docker
 
 ```bash
-cp .env.example .env        # then set GEMINI_API_KEY
+cp backend/.env.example backend/.env        # then set GEMINI_API_KEY
 docker compose up --build
 ```
 
 - Web UI: http://localhost:3000
 - API health: http://localhost:8000/api/health
 
-Open **Documents** and choose **Re-index all** to load the two sample PDFs in `data/`,
+Open **Documents** and choose **Re-index all** to load the two sample PDFs in `backend/data/`,
 or upload your own. Both models are baked into the API image, so start-up needs no
 network access; the API starts listening once they are loaded (about 20 seconds).
 
 ## Run it without Docker
 
 ```bash
+cd backend
 python -m venv .venv
 .venv/bin/pip install -r requirements-dev.txt        # Windows: .venv\Scripts\pip
 cp .env.example .env                                  # set GEMINI_API_KEY
 .venv/bin/uvicorn app.api.main:app --port 8000
+```
 
-cd web
+In a second terminal:
+
+```bash
+cd frontend
 npm install
 npm run dev                                           # http://localhost:3000
 ```
@@ -66,7 +78,7 @@ Use Docker there, including for tests (see below).
 
 ## Configuration
 
-Set in `.env` or the environment.
+Set in `backend/.env` or the environment.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -78,7 +90,7 @@ Set in `.env` or the environment.
 | `MAX_UPLOAD_MB` | `25` | Upload size limit |
 | `CORS_ORIGINS` | `["http://localhost:3000"]` | Only needed if the browser calls the API directly |
 
-Web app (`web/.env.example`): `BACKEND_URL` is where `/api` requests are forwarded.
+Web app (`frontend/.env.example`): `BACKEND_URL` is where `/api` requests are forwarded.
 It is read at build time.
 
 ## API
@@ -89,7 +101,7 @@ It is read at build time.
 | `GET /api/documents` | Indexed documents |
 | `POST /api/documents` | Upload a PDF (multipart field `file`) |
 | `DELETE /api/documents/{doc_id}` | Remove a document |
-| `POST /api/documents/reindex` | Index new or changed PDFs in `data/` and the uploads folder |
+| `POST /api/documents/reindex` | Index new or changed PDFs in `backend/data/` and the uploads folder |
 | `POST /api/feedback` | Record a thumbs up or down for an answer |
 | `GET /api/health` | Document and passage counts, whether a model key is configured |
 
@@ -99,25 +111,29 @@ whether the assistant refused, the top relevance score and per-stage timings.
 ## Tests
 
 ```bash
+cd backend
 pytest                 # unit and API tests; language model, embeddings and reranker are faked
 pytest -m models       # retrieval quality with the real embedding and reranking models
-cd web && npm test     # stream parsing and quote highlighting
+
+cd ../frontend
+npm test               # stream parsing and quote highlighting
 ```
 
 With Docker:
 
 ```bash
-docker build --target dev -t ragdocs-dev .
-docker run --rm -v "$PWD:/srv" -v ragdocs-models:/models -w /srv ragdocs-dev python -m pytest
-docker run --rm -v "$PWD:/srv" -v ragdocs-models:/models -w /srv ragdocs-dev python -m pytest -m models
+docker build --target dev -t ragdocs-dev backend
+docker run --rm -v "$PWD/backend:/srv" -v ragdocs-models:/models -w /srv ragdocs-dev python -m pytest
+docker run --rm -v "$PWD/backend:/srv" -v ragdocs-models:/models -w /srv ragdocs-dev python -m pytest -m models
 ```
 
 ## Evaluation
 
-`evals/dataset.jsonl` holds 30 questions the sample PDFs answer (with reference answers
+`backend/evals/dataset.jsonl` holds 30 questions the sample PDFs answer (with reference answers
 and the section that contains each) and 8 plausible questions they do not answer.
 
 ```bash
+cd backend
 python -m evals.retrieval_eval     # no API key needed
 python -m evals.run_ragas          # needs GEMINI_API_KEY; --limit N for a quick run
 ```
@@ -127,9 +143,9 @@ python -m evals.run_ragas          # needs GEMINI_API_KEY; --limit N for a quick
 - **`run_ragas`** runs every question through the full pipeline and scores
   faithfulness, answer relevancy, context precision and context recall with Ragas,
   using Gemini as the judge. It also reports refusal accuracy on final answers and
-  citation validity. Details are written to `evals/results/`.
+  citation validity. Details are written to `backend/evals/results/`.
 
-Both exit non-zero when a metric is below `evals/thresholds.json`, so they can gate a release.
+Both exit non-zero when a metric is below `backend/evals/thresholds.json`, so they can gate a release.
 
 Retrieval on the sample documents, measured 2026-12-25: hit rate 1.00, MRR 0.98,
 refusal accuracy 1.00. The Ragas run has not been executed yet in this repository
@@ -145,18 +161,22 @@ threshold if the two groups sit elsewhere.
 ## Layout
 
 ```text
-app/
-  config.py        settings
-  models.py        shared data shapes
-  ingest/          PDF reading, heading detection, sections and chunks
-  index/           catalog, ChromaDB store, BM25 index, IndexService
-  retrieval/       fusion, reranker, retriever
-  generation/      model boundary, prompts, citation verifier, answerer
-  pipeline.py      question → verified answer, as stage events
-  api/main.py      FastAPI app
-evals/             dataset, retrieval eval, Ragas runner, thresholds
-tests/             pytest suite
-web/               Next.js app
+backend/
+  app/
+    config.py        settings
+    models.py        shared data shapes
+    ingest/          PDF reading, heading detection, sections and chunks
+    index/           catalog, ChromaDB store, BM25 index, IndexService
+    retrieval/       fusion, reranker, retriever
+    generation/      model boundary, prompts, citation verifier, answerer
+    pipeline.py      question → verified answer, as stage events
+    api/main.py      FastAPI app
+  evals/             dataset, retrieval eval, Ragas runner, thresholds
+  tests/             pytest suite
+  data/              sample PDFs
+  Dockerfile
+frontend/            Next.js app (chat page, documents page)
+docker-compose.yml   runs both
 ```
 
 ## Known limits
@@ -169,4 +189,10 @@ web/               Next.js app
   memory, so several replicas would not share an index.
 - Section headings are detected from bold or larger type. PDFs without that signal
   fall back to a wording-based guess, which is less reliable.
-- A document removed in the UI but still present in `data/` returns on the next re-index.
+- A document removed in the UI but still present in `backend/data/` returns on the next
+  re-index, and deleting a PDF from disk does not remove it from the index; use
+  **Remove** on the Documents page.
+- Uploads and re-indexing run inside the request. A very large PDF can outlast the
+  2-minute proxy timeout: indexing still completes, but the page reports a failure
+  until it is reloaded.
+- Uploading a file with the same name as an existing document replaces it.
