@@ -1,182 +1,172 @@
-# Advanced RAG PDF Question Answering System
+# Docs Assistant
 
-An advanced Retrieval-Augmented Generation (RAG) application that answers questions from multiple PDF documents using hybrid retrieval, cross-encoder reranking, and Google's Gemini LLM.
+Ask questions about internal company documents and get answers in which every
+sentence is checked against the passage it cites. When the documents do not
+cover a question, the assistant says so instead of guessing.
 
-## Features
+- **Backend:** Python, FastAPI, LangChain, ChromaDB, BM25, a cross-encoder reranker, Google Gemini
+- **Frontend:** Next.js (App Router, TypeScript)
+- **Evals:** Ragas, plus retrieval metrics that need no language model
 
-- Multi-PDF document ingestion using PyPDFLoader
-- Document cleaning and metadata extraction
-- Text chunking with overlap
-- Embedding generation using Sentence Transformers
-- Persistent vector storage using ChromaDB
-- Semantic similarity search
-- Maximum Marginal Relevance (MMR) retrieval
-- BM25 keyword-based retrieval
-- Hybrid search using Reciprocal Rank Fusion (RRF)
-- Cross-encoder reranking
-- Context construction with source metadata
-- Source citations with document names, pages, and sections
-- Grounded answer generation using Google Gemini
-
-## Architecture
+## How an answer is produced
 
 ```text
-PDF Documents
-     |
-     v
-Document Ingestion
-     |
-     v
-Text Cleaning and Metadata Extraction
-     |
-     v
-Text Chunking
-     |
-     v
-Embedding Generation
-     |
-     v
-ChromaDB
-     |
-     v
-Hybrid Retrieval (Vector Search + BM25)
-     |
-     v
-Reciprocal Rank Fusion
-     |
-     v
-Cross-Encoder Reranking
-     |
-     v
-Context Construction
-     |
-     v
-Gemini LLM
-     |
-     v
-Answer with Source Citations
+question
+  └─ follow-up? rewrite into a standalone question (Gemini)
+       └─ search: semantic (ChromaDB) + keyword (BM25+), same filters on both
+            └─ merge with Reciprocal Rank Fusion
+                 └─ rerank the top 20 with a cross-encoder
+                      ├─ best score below the threshold → "The documents don't cover this."
+                      └─ expand the best passages to their whole sections
+                           └─ Gemini returns claims, each with a verbatim quote
+                                └─ every quote is checked against its source in code
+                                     └─ unsupported claims are dropped; only cited sources are shown
 ```
 
-## Tech Stack
+Three things keep answers grounded:
 
-- Python
-- LangChain
-- Hugging Face Sentence Transformers
-- ChromaDB
-- BM25 (`rank-bm25`)
-- Cross-Encoder
-- Google Gemini API
-- python-dotenv
+1. **Refusal gate.** If the best reranked passage scores below `ABSTAIN_THRESHOLD`,
+   the model is never called.
+2. **Structured answers.** The model must return one sentence per claim, each with a
+   source number and a quote copied from that source.
+3. **Verification in code.** A quote counts only if it appears in the cited source
+   (ignoring line breaks, spacing, hyphenation across lines, curly quotes and case).
+   Claims with no surviving quote are removed. If none survive, the answer is a refusal.
 
-## Project Structure
+## Run it with Docker
+
+```bash
+cp .env.example .env        # then set GEMINI_API_KEY
+docker compose up --build
+```
+
+- Web UI: http://localhost:3000
+- API health: http://localhost:8000/api/health
+
+Open **Documents** and choose **Re-index all** to load the two sample PDFs in `data/`,
+or upload your own. Both models are baked into the API image, so start-up needs no
+network access; the API starts listening once they are loaded (about 20 seconds).
+
+## Run it without Docker
+
+```bash
+python -m venv .venv
+.venv/bin/pip install -r requirements-dev.txt        # Windows: .venv\Scripts\pip
+cp .env.example .env                                  # set GEMINI_API_KEY
+.venv/bin/uvicorn app.api.main:app --port 8000
+
+cd web
+npm install
+npm run dev                                           # http://localhost:3000
+```
+
+On Windows machines where Application Control (Smart App Control) blocks unsigned
+native libraries, PyTorch and ChromaDB will not load in a local virtual environment.
+Use Docker there, including for tests (see below).
+
+## Configuration
+
+Set in `.env` or the environment.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `GEMINI_API_KEY` | none | Required for answers and for the Ragas evaluation |
+| `GEMINI_MODEL` | `gemini-3.8-flash` | Model used for answers, rewriting and judging |
+| `ABSTAIN_THRESHOLD` | `-1.5` | Reranker score below which the assistant refuses |
+| `CHROMA_DIR` | `chroma_db` | Vector index |
+| `STORAGE_DIR` | `storage` | Catalog, uploads, feedback log |
+| `MAX_UPLOAD_MB` | `25` | Upload size limit |
+| `CORS_ORIGINS` | `["http://localhost:3000"]` | Only needed if the browser calls the API directly |
+
+Web app (`web/.env.example`): `BACKEND_URL` is where `/api` requests are forwarded.
+It is read at build time.
+
+## API
+
+| Method and path | Purpose |
+| --- | --- |
+| `POST /api/chat` | Server-sent events: `trace`, `status`, then `answer` or `error`, then `done` |
+| `GET /api/documents` | Indexed documents |
+| `POST /api/documents` | Upload a PDF (multipart field `file`) |
+| `DELETE /api/documents/{doc_id}` | Remove a document |
+| `POST /api/documents/reindex` | Index new or changed PDFs in `data/` and the uploads folder |
+| `POST /api/feedback` | Record a thumbs up or down for an answer |
+| `GET /api/health` | Document and passage counts, whether a model key is configured |
+
+Every request is logged as one JSON line with a trace id; chat requests also log
+whether the assistant refused, the top relevance score and per-stage timings.
+
+## Tests
+
+```bash
+pytest                 # unit and API tests; language model, embeddings and reranker are faked
+pytest -m models       # retrieval quality with the real embedding and reranking models
+cd web && npm test     # stream parsing and quote highlighting
+```
+
+With Docker:
+
+```bash
+docker build --target dev -t ragdocs-dev .
+docker run --rm -v "$PWD:/srv" -v ragdocs-models:/models -w /srv ragdocs-dev python -m pytest
+docker run --rm -v "$PWD:/srv" -v ragdocs-models:/models -w /srv ragdocs-dev python -m pytest -m models
+```
+
+## Evaluation
+
+`evals/dataset.jsonl` holds 30 questions the sample PDFs answer (with reference answers
+and the section that contains each) and 8 plausible questions they do not answer.
+
+```bash
+python -m evals.retrieval_eval     # no API key needed
+python -m evals.run_ragas          # needs GEMINI_API_KEY; --limit N for a quick run
+```
+
+- **`retrieval_eval`** reports how often the right section is retrieved (hit rate),
+  how high it ranks (MRR), and how often the refusal gate makes the right call.
+- **`run_ragas`** runs every question through the full pipeline and scores
+  faithfulness, answer relevancy, context precision and context recall with Ragas,
+  using Gemini as the judge. It also reports refusal accuracy on final answers and
+  citation validity. Details are written to `evals/results/`.
+
+Both exit non-zero when a metric is below `evals/thresholds.json`, so they can gate a release.
+
+Retrieval on the sample documents, measured 2026-12-25: hit rate 1.00, MRR 0.98,
+refusal accuracy 1.00. The Ragas run has not been executed yet in this repository
+because no Gemini key was available when it was written.
+
+### Tuning the refusal threshold
+
+The default of `-1.5` is the midpoint between the lowest-scoring answerable question
+(2.48) and the highest-scoring unanswerable one (-5.59) on the sample documents.
+Re-run `retrieval_eval` after adding your own documents and questions, and move the
+threshold if the two groups sit elsewhere.
+
+## Layout
 
 ```text
-advanced-rag/
-├── app/
-│   ├── __init__.py
-│   ├── ingest.py
-│   ├── embeddings.py
-│   ├── retrieval.py
-│   ├── test_retrieval.py
-│   ├── test_mmr.py
-│   ├── bm25_retrieval.py
-│   ├── test_bm25.py
-│   ├── hybrid_retrieval.py
-│   ├── reranking.py
-│   ├── context_builder.py
-│   └── answer_generator.py
-├── data/
-│   ├── TechNova_Company_Policy.pdf
-│   └── technova_sample_documents.pdf
-├── .env.example
-├── .gitignore
-├── requirements.txt
-└── README.md
+app/
+  config.py        settings
+  models.py        shared data shapes
+  ingest/          PDF reading, heading detection, sections and chunks
+  index/           catalog, ChromaDB store, BM25 index, IndexService
+  retrieval/       fusion, reranker, retriever
+  generation/      model boundary, prompts, citation verifier, answerer
+  pipeline.py      question → verified answer, as stage events
+  api/main.py      FastAPI app
+evals/             dataset, retrieval eval, Ragas runner, thresholds
+tests/             pytest suite
+web/               Next.js app
 ```
 
-## Getting Started
+## Known limits
 
-### 1. Clone the repository
-
-```bash
-git clone https://github.com/YOUR_USERNAME/advanced-rag-pdf-qa.git
-cd advanced-rag-pdf-qa
-```
-
-### 2. Create a virtual environment
-
-```bash
-python -m venv venv
-source venv/bin/activate
-```
-
-### 3. Install dependencies
-
-```bash
-pip install -r requirements.txt
-```
-
-### 4. Configure environment variables
-
-Copy the example environment file:
-
-```bash
-cp .env.example .env
-```
-
-Add your Google Gemini API key to `.env`:
-
-```env
-GEMINI_API_KEY=your_actual_api_key
-GEMINI_MODEL=gemini-3.8-flash
-```
-
-Never commit your actual `.env` file or expose your API key.
-
-### 5. Ingest PDF documents
-
-Place PDF documents inside the `data/` directory, then run:
-
-```bash
-python -m app.ingest
-```
-
-This processes the documents, generates chunks and embeddings, and stores them in ChromaDB.
-
-### 6. Ask questions
-
-Run:
-
-```bash
-python -m app.answer_generator
-```
-
-The system retrieves relevant documents, reranks them, builds context, and generates a grounded answer with source citations using Gemini.
-
-## Example
-
-**Question:**
-
-What is the API endpoint for submitting leave requests?
-
-**Generated Answer:**
-
-The API endpoint for submitting a leave request is `POST /api/leave-requests`.
-
-The answer includes source citations identifying the document, page, and section.
-
-## Important Notes
-
-- The `chroma_db/` directory is generated locally during ingestion and is not committed.
-- Run ingestion after cloning to rebuild the vector database.
-- The `venv/` directory and `.env` file are excluded from Git.
-- A valid Google Gemini API key is required for answer generation.
-
-## Future Improvements
-
-- Interactive web interface
-- Conversation memory
-- Streaming responses
-- Retrieval evaluation
-- Automated testing
-- Docker deployment
+- PDF only, and only PDFs with a text layer. Scanned PDFs are reported as failed.
+- No login or per-document permissions: everyone who can reach the app can read
+  every indexed document and manage the document list. Put it behind your network
+  or an authenticating proxy.
+- One API instance. ChromaDB runs embedded and the keyword index lives in process
+  memory, so several replicas would not share an index.
+- Section headings are detected from bold or larger type. PDFs without that signal
+  fall back to a wording-based guess, which is less reliable.
+- A document removed in the UI but still present in `data/` returns on the next re-index.

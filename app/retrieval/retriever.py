@@ -26,6 +26,12 @@ class Retriever:
         self.reranker = reranker
         self.settings = settings
 
+    def warm(self) -> None:
+        """Load both models and the keyword index, so the first question is not the slow one."""
+        self.reranker.warm()
+        self.index.vector_store.warm()
+        self.index.bm25  # built on first access
+
     def retrieve(self, query: str, filters: dict | None = None) -> RetrievalResult:
         s = self.settings
         where = {k: v for k, v in (filters or {}).items() if v not in (None, "")} or None

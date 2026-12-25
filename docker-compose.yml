@@ -1,0 +1,33 @@
+# docker compose up --build
+# Web UI: http://localhost:3000   API: http://localhost:8000/api/health
+services:
+  api:
+    build:
+      context: .
+      target: runtime
+    environment:
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
+      CORS_ORIGINS: '["http://localhost:3000"]'
+    ports:
+      - "8000:8000"
+    volumes:
+      - chroma:/srv/chroma_db
+      - storage:/srv/storage
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./web
+      args:
+        BACKEND_URL: http://api:8000
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    restart: unless-stopped
+
+volumes:
+  chroma:
+  storage:

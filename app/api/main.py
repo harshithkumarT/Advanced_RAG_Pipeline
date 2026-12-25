@@ -6,12 +6,14 @@ import re
 import threading
 import time
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
@@ -116,7 +118,16 @@ def create_app(settings: Settings | None = None, pipeline=None, index=None) -> F
     parts = _Components(settings, pipeline, index)
     _configure_logging()
 
-    app = FastAPI(title="Internal Docs Assistant", version="1.0.0")
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        # Load the models before accepting traffic: the server only starts listening
+        # (and the container only turns healthy) once a question can be answered fast.
+        started = time.perf_counter()
+        await run_in_threadpool(lambda: parts.pipeline.retriever.warm())
+        _log("ready", warmup_ms=round((time.perf_counter() - started) * 1000))
+        yield
+
+    app = FastAPI(title="Internal Docs Assistant", version="1.0.0", lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,

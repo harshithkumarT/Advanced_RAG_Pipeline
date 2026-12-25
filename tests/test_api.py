@@ -147,3 +147,22 @@ def test_importing_the_app_module_does_not_load_models():
     code = "import sys, app.api.main; print('torch' in sys.modules, 'chromadb' in sys.modules)"
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.strip()
     assert out == "False False"
+
+
+def test_starting_the_server_loads_the_models_before_the_first_question(index_service, tmp_settings):
+    class RecordingReranker(FakeReranker):
+        warmed = 0
+
+        def warm(self):
+            self.warmed += 1
+
+    reranker = RecordingReranker()
+    retriever = Retriever(index_service, index_service.catalog, reranker, tmp_settings)
+    app = create_app(settings=tmp_settings, pipeline=Pipeline(retriever, FakeLLM()), index=index_service)
+
+    TestClient(app).get("/api/health")
+    assert reranker.warmed == 0  # nothing heavy happens until the server starts
+
+    with TestClient(app) as client:  # runs startup
+        assert reranker.warmed == 1
+        assert client.get("/api/health").json()["status"] == "ok"

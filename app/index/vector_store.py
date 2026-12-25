@@ -88,6 +88,10 @@ class VectorStore:
     def count(self) -> int:
         return self._collection.count()
 
+    def warm(self) -> None:
+        """Load the embedding model now instead of on the first question."""
+        self._store.embeddings.embed_query("warm up")
+
     def close(self) -> None:
         """Release the on-disk database (needed before the directory can be removed on Windows)."""
         system = getattr(self._client, "_system", None)

@@ -38,6 +38,9 @@ class FakeReranker:
     def __init__(self, fixed=None):
         self.fixed = fixed
 
+    def warm(self):
+        pass
+
     def score(self, query, texts):
         if self.fixed is not None:
             return [self.fixed] * len(texts) if isinstance(self.fixed, (int, float)) else list(self.fixed)[: len(texts)]

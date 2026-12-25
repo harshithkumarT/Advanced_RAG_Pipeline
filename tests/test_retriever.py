@@ -54,3 +54,16 @@ def test_blank_filter_values_are_ignored(index_service, tmp_settings):
     index_service.ingest_file(SAMPLES_PDF)
     result = make(index_service, tmp_settings, abstain_threshold=-1.0).retrieve("leave", {"category": None, "doc_id": ""})
     assert result.evidence
+
+
+def test_warm_loads_reranker_and_embedder_once_each(index_service, tmp_settings):
+    calls = []
+
+    class Recording(FakeReranker):
+        def warm(self):
+            calls.append("reranker")
+
+    original = index_service.vector_store.warm
+    index_service.vector_store.warm = lambda: (calls.append("embedder"), original())
+    make(index_service, tmp_settings, Recording()).warm()
+    assert sorted(calls) == ["embedder", "reranker"]

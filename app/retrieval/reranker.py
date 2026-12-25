@@ -7,6 +7,8 @@ from typing import Protocol
 class Reranker(Protocol):
     def score(self, query: str, texts: list[str]) -> list[float]: ...
 
+    def warm(self) -> None: ...
+
 
 class CrossEncoderReranker:
     def __init__(self, model_name: str):
@@ -21,6 +23,10 @@ class CrossEncoderReranker:
 
                 self._model = CrossEncoder(self.model_name, device="cpu")
             return self._model
+
+    def warm(self) -> None:
+        """Load the model now instead of on the first question."""
+        self._load()
 
     def score(self, query: str, texts: list[str]) -> list[float]:
         if not texts:
