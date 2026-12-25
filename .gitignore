@@ -25,7 +25,7 @@ chroma_db/
 storage/
 
 # Eval outputs
-evals/results/
+backend/evals/results/
 
 # Frontend
 node_modules/

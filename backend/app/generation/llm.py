@@ -6,7 +6,7 @@ from typing import Protocol
 
 log = logging.getLogger(__name__)
 
-REQUEST_TIMEOUT_MS = 60_000
+DEFAULT_TIMEOUT_S = 30
 
 
 class GenerationError(Exception):
@@ -20,12 +20,17 @@ class LLM(Protocol):
 
 
 class GeminiLLM:
-    """Each public call makes at most `attempts` requests (default: one retry)."""
+    """Each public call makes at most two requests: the main model, then the fallback
+    model (or the main model again when no fallback is configured)."""
 
-    def __init__(self, api_key: str, model: str, attempts: int = 2, client=None):
+    def __init__(
+        self, api_key: str, model: str, fallback_model: str | None = None,
+        timeout_s: int = DEFAULT_TIMEOUT_S, client=None,
+    ):
         self.api_key = api_key
         self.model = model
-        self.attempts = attempts
+        self.fallback_model = fallback_model or model
+        self.timeout_s = timeout_s
         self._client = client
 
     def _ensure_client(self):
@@ -34,22 +39,27 @@ class GeminiLLM:
         if self._client is None:
             from google import genai
 
-            self._client = genai.Client(api_key=self.api_key, http_options={"timeout": REQUEST_TIMEOUT_MS})
+            self._client = genai.Client(api_key=self.api_key, http_options={"timeout": self.timeout_s * 1000})
         return self._client
 
     def _attempt(self, prompt: str, config: dict, parse):
         client = self._ensure_client()
         last: Exception | None = None
-        for attempt in range(1, self.attempts + 1):
+        for model in (self.model, self.fallback_model):
             try:
-                response = client.models.generate_content(model=self.model, contents=prompt, config=config)
+                response = client.models.generate_content(model=model, contents=prompt, config=config)
                 text = (response.text or "").strip()
                 if not text:
                     raise ValueError("empty response")
                 return parse(text)
             except Exception as exc:  # SDK errors (network, quota, auth, safety), empty or malformed output
                 last = exc
-                log.warning("gemini attempt %d/%d failed: %s: %s", attempt, self.attempts, type(exc).__name__, exc)
+                log.warning("gemini call to %s failed: %s: %s", model, type(exc).__name__, exc)
+        detail = str(last)
+        if any(marker in detail for marker in ("503", "504", "UNAVAILABLE", "DEADLINE_EXCEEDED", "429")) or isinstance(
+            last, TimeoutError
+        ):
+            raise GenerationError("The language model is busy right now. Please try again in a moment.") from last
         raise GenerationError(f"The language model request failed ({type(last).__name__}).") from last
 
     def generate_text(self, prompt: str) -> str:
