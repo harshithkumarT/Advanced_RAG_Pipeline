@@ -20,3 +20,17 @@ chroma_db/
 # IDE settings
 .vscode/
 .idea/
+
+# Runtime storage (catalog, uploads, feedback)
+storage/
+
+# Eval outputs
+evals/results/
+
+# Frontend
+node_modules/
+.next/
+
+# Tooling scratch
+.superpowers/
+.pytest_cache/
