@@ -1,0 +1,10 @@
+.venv
+venv
+chroma_db
+storage
+.pytest_cache
+**/__pycache__
+.env
+.env.*
+!.env.example
+evals/results
