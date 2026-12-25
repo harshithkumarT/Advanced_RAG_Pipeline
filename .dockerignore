@@ -1,0 +1,14 @@
+.git
+.venv
+venv
+web
+chroma_db
+storage
+.superpowers
+.pytest_cache
+**/__pycache__
+.env
+.env.*
+!.env.example
+evals/results
+docs
