@@ -1,8 +1,9 @@
 from app.ingest.chunking import build_chunks, build_sections
+from app.ingest.pdf import Page
 
 PAGES = [
-    (1, "Document ID: HR-001\nRemote Work\n" + "Employees may work remotely. " * 45),
-    (2, "Code of Conduct\nTreat colleagues with respect."),
+    Page(number=1, text="Document ID: HR-001\nRemote Work\n" + "Employees may work remotely. " * 45),
+    Page(number=2, text="Code of Conduct\nTreat colleagues with respect."),
 ]
 META = {
     1: {"category": "Employee Handbook", "document_id": "HR-001", "department": "HR", "version": "1.0"},
