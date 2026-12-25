@@ -77,7 +77,7 @@ class Pipeline:
 
 def build_pipeline(settings: Settings) -> tuple["Pipeline", "IndexService"]:  # noqa: F821
     """Wire the real components. Heavy imports happen here, not at module import."""
-    from app.generation.llm import GeminiLLM
+    from app.generation.llm import make_llm
     from app.index.catalog import Catalog
     from app.index.service import IndexService
     from app.index.vector_store import VectorStore, make_embedder
@@ -87,7 +87,4 @@ def build_pipeline(settings: Settings) -> tuple["Pipeline", "IndexService"]:  # 
     store = VectorStore(settings.chroma_dir, settings.collection_name, make_embedder(settings))
     index = IndexService(settings, catalog, store)
     retriever = Retriever(index, catalog, CrossEncoderReranker(settings.reranker_model), settings)
-    return Pipeline(retriever, GeminiLLM(
-        settings.gemini_api_key, settings.gemini_model,
-        fallback_model=settings.gemini_fallback_model, timeout_s=settings.gemini_timeout_s,
-    )), index
+    return Pipeline(retriever, make_llm(settings)), index

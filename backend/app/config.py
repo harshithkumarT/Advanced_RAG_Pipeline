@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -9,12 +10,21 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
+    llm_provider: Literal["gemini", "groq"] = "gemini"  # who writes the answers
+    llm_timeout_s: int = 30  # per attempt; two attempts must fit inside the web proxy's 120 s
+
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.8-flash"
     # Used for the second attempt when the main model fails or is overloaded. "" = retry the main model.
     gemini_fallback_model: str = "gemini-3.5-flash-lite"
-    gemini_timeout_s: int = 30  # per attempt; two attempts must fit inside the web proxy's 120 s
-    judge_model: str = ""  # Ragas judge; "" = use gemini_model
+
+    groq_api_key: str = ""
+    groq_model: str = "openai/gpt-oss-120b"
+    groq_fallback_model: str = "openai/gpt-oss-20b"
+
+    # Ragas judge. "" = same provider as the answers, and that provider's main model.
+    judge_provider: Literal["", "gemini", "groq"] = ""
+    judge_model: str = ""
 
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
     reranker_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
@@ -39,6 +49,24 @@ class Settings(BaseSettings):
 
     max_upload_mb: int = 25
     cors_origins: list[str] = ["http://localhost:3000"]
+
+    def api_key_for(self, provider: str) -> str:
+        return self.groq_api_key if provider == "groq" else self.gemini_api_key
+
+    def model_for(self, provider: str) -> str:
+        return self.groq_model if provider == "groq" else self.gemini_model
+
+    @property
+    def llm_api_key(self) -> str:
+        return self.api_key_for(self.llm_provider)
+
+    @property
+    def llm_model(self) -> str:
+        return self.model_for(self.llm_provider)
+
+    @property
+    def llm_fallback_model(self) -> str:
+        return self.groq_fallback_model if self.llm_provider == "groq" else self.gemini_fallback_model
 
     @property
     def catalog_path(self) -> Path:

@@ -251,3 +251,49 @@ def test_collect_stops_at_the_first_question_the_answer_model_has_no_quota_for()
     assert (asked, slept) == (["q0"], [])
     assert len(samples) == 1 and "pipeline" in samples[0]["errors"]
     assert summarise(samples)["quota_exhausted"] is True
+
+
+# --- Groq as judge and as answer model ---
+
+from app.config import Settings  # noqa: E402
+from evals.run_ragas import judge_target, next_wait  # noqa: E402
+
+GROQ_DAILY = ("Error code: 429 - {'error': {'message': 'Rate limit reached for model `openai/gpt-oss-120b` in organization "
+              "`org_x` service tier `on_demand` on requests per day (RPD): Limit 100, Used 100, Requested 1. "
+              "Please try again in 14m24s.', 'type': 'requests', 'code': 'rate_limit_exceeded'}}")
+GROQ_MINUTE = ("Error code: 429 - {'error': {'message': 'Rate limit reached for model `openai/gpt-oss-120b` on tokens per "
+               "minute (TPM): Limit 8000, Used 7900, Requested 600. Please try again in 7.66s.', 'code': 'rate_limit_exceeded'}}")
+
+
+def test_groq_daily_limit_stops_the_run_and_groq_minute_limit_is_waited_out():
+    with pytest.raises(QuotaExhausted, match="14 min"):
+        next_wait(RateLimitError(GROQ_DAILY), 1)
+    assert next_wait(RateLimitError(GROQ_MINUTE), 1, base_delay=2) == pytest.approx(7.66)  # as long as the API asks
+    assert next_wait(RateLimitError(GROQ_MINUTE), 1, base_delay=20) == 20  # but never less than the base delay
+
+
+def test_judge_defaults_to_the_answer_provider_and_can_be_a_different_one():
+    same = judge_target(Settings(_env_file=None, llm_provider="groq", groq_api_key="gk"))
+    assert (same["provider"], same["model"], same["api_key"]) == ("groq", "openai/gpt-oss-120b", "gk")
+    assert same["base_url"] == "https://api.groq.com/openai/v1"
+
+    split = judge_target(Settings(_env_file=None, gemini_api_key="mk", groq_api_key="gk",
+                                  judge_provider="groq", judge_model="llama-3.3-70b-versatile"))
+    assert (split["provider"], split["model"], split["api_key"]) == ("groq", "llama-3.3-70b-versatile", "gk")
+
+    gemini = judge_target(Settings(_env_file=None, gemini_api_key="mk"))
+    assert (gemini["provider"], gemini["model"]) == ("gemini", "gemini-3.8-flash")
+    assert "generativelanguage.googleapis.com" in gemini["base_url"]
+
+
+def test_runner_names_the_groq_key_when_groq_is_selected_without_one(monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv("LLM_PROVIDER", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "")
+    monkeypatch.setenv("GEMINI_API_KEY", "present")
+    monkeypatch.chdir(tmp_path)
+    from app.config import get_settings
+
+    get_settings.cache_clear()
+    assert main([]) == 2
+    assert "GROQ_API_KEY" in capsys.readouterr().err
+    get_settings.cache_clear()

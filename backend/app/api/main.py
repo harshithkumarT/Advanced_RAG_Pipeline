@@ -175,7 +175,7 @@ def create_app(settings: Settings | None = None, pipeline=None, index=None) -> F
             "status": "ok",
             "documents": len(documents),
             "chunks": index.vector_store.count(),
-            "llm_configured": bool(settings.gemini_api_key),
+            "llm_configured": bool(settings.llm_api_key),
         }
 
     @app.post("/api/chat")

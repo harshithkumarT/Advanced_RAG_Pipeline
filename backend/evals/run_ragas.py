@@ -1,9 +1,9 @@
-"""End-to-end answer quality, scored with Ragas using Gemini as the judge.
+"""End-to-end answer quality, scored with Ragas using a language model as the judge.
 
     python -m evals.run_ragas            # whole dataset
     python -m evals.run_ragas --limit 5  # quick look
 
-Needs GEMINI_API_KEY. Exit codes: 0 all thresholds met, 1 below a threshold,
+Needs the API key of the configured provider (GEMINI_API_KEY or GROQ_API_KEY). Exit codes: 0 all thresholds met, 1 below a threshold,
 2 not configured, 3 stopped early because the key's request quota ran out.
 """
 
@@ -21,6 +21,7 @@ from evals.retrieval_eval import HERE, THRESHOLDS, load_rows
 RESULTS = HERE / "results"
 METRICS = ["faithfulness", "answer_relevancy", "context_precision", "context_recall"]
 GEMINI_OPENAI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/openai/"
+_DAILY = ("perday", "per day", "(rpd)", "(tpd)")  # how Gemini and Groq name a per-day limit in a 429
 CONCURRENCY = 2  # judge calls in flight; low on purpose, free-tier keys are rate limited
 MAX_ATTEMPTS = 7
 BASE_DELAY_S = 5.0
@@ -60,11 +61,12 @@ def is_transient(exc: BaseException) -> bool:
 
 
 def retry_hint_s(exc: BaseException) -> float | None:
-    """How long the API says to wait, from `"retryDelay": "32s"` or "Please retry in 4h45m23.9s"."""
+    """How long the API says to wait, from `"retryDelay": "32s"` or "Please retry in 4h45m23.9s"
+    (Gemini) or "Please try again in 7m12s" (Groq)."""
     text = error_detail(exc)
     if found := re.search(r"retryDelay\W+(\d+(?:\.\d+)?)s", text):
         return float(found.group(1))
-    if found := re.search(r"retry in (?:(\d+)h)?(?:(\d+)m(?!s))?(\d+(?:\.\d+)?)s", text):
+    if found := re.search(r"(?:retry|try again) in (?:(\d+)h)?(?:(\d+)m(?!s))?(\d+(?:\.\d+)?)s", text):
         hours, minutes, seconds = found.groups()
         return int(hours or 0) * 3600 + int(minutes or 0) * 60 + float(seconds)
     return None
@@ -82,7 +84,8 @@ def next_wait(exc: BaseException, attempt: int, base_delay: float = BASE_DELAY_S
     if not is_transient(exc):
         return None
     hint = retry_hint_s(exc)
-    if "perday" in error_detail(exc).lower() or (hint is not None and hint > MAX_WAIT_S):
+    detail = error_detail(exc).lower()
+    if any(marker in detail for marker in _DAILY) or (hint is not None and hint > MAX_WAIT_S):
         resets = f"; it resets in about {_duration(hint)}" if hint else ""
         raise QuotaExhausted(f"the API key's request quota for this model is used up{resets}") from exc
     return max(base_delay * 2 ** (attempt - 1), hint or 0.0)
@@ -136,10 +139,23 @@ def below(report: dict, thresholds: dict) -> list[str]:
     return failures
 
 
+def judge_target(settings) -> dict:
+    """Which provider and model score the answers, and how to reach them. Both providers
+    are reached through their OpenAI-compatible endpoint, which is the async client
+    Ragas' structured-output adapter supports."""
+    from app.generation.llm import GROQ_BASE_URL
+
+    provider = settings.judge_provider or settings.llm_provider
+    return {
+        "provider": provider,
+        "model": settings.judge_model or settings.model_for(provider),
+        "api_key": settings.api_key_for(provider),
+        "base_url": GROQ_BASE_URL if provider == "groq" else GEMINI_OPENAI_ENDPOINT,
+    }
+
+
 def build_judge(settings):
-    """Ragas metrics judged by Gemini (through its OpenAI-compatible endpoint, which is
-    the async client Ragas' structured-output adapter supports) and the pipeline's own
-    embedding model."""
+    """Ragas metrics scored by the judge model, with the pipeline's own embedding model."""
     from openai import AsyncOpenAI
     from ragas.embeddings import HuggingFaceEmbeddings
     from ragas.llms import llm_factory
@@ -150,8 +166,9 @@ def build_judge(settings):
         Faithfulness,
     )
 
-    client = AsyncOpenAI(api_key=settings.gemini_api_key, base_url=GEMINI_OPENAI_ENDPOINT)
-    llm = llm_factory(settings.judge_model or settings.gemini_model, provider="openai", client=client)
+    target = judge_target(settings)
+    client = AsyncOpenAI(api_key=target["api_key"], base_url=target["base_url"])
+    llm = llm_factory(target["model"], provider="openai", client=client)
     embeddings = HuggingFaceEmbeddings(model=settings.embedding_model, device="cpu")
     return {
         "faithfulness": Faithfulness(llm=llm),
@@ -251,8 +268,10 @@ def main(argv: list[str] | None = None) -> int:
     from app.config import get_settings
 
     settings = get_settings()
-    if not settings.gemini_api_key:
-        print("GEMINI_API_KEY is not set. Add it to .env to run the Ragas evaluation.", file=sys.stderr)
+    judge = judge_target(settings)
+    missing = sorted({f"{p.upper()}_API_KEY" for p, key in ((settings.llm_provider, settings.llm_api_key), (judge["provider"], judge["api_key"])) if not key})
+    if missing:
+        print(f"{' and '.join(missing)} is not set. Add it to .env to run the Ragas evaluation.", file=sys.stderr)
         return 2
 
     from app.pipeline import build_pipeline
@@ -268,7 +287,7 @@ def main(argv: list[str] | None = None) -> int:
     RESULTS.mkdir(exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out = RESULTS / f"{stamp}.json"
-    out.write_text(json.dumps({"model": settings.gemini_model, "judge": settings.judge_model or settings.gemini_model, "report": report, "samples": samples}, indent=2), encoding="utf-8")
+    out.write_text(json.dumps({"model": f"{settings.llm_provider}/{settings.llm_model}", "judge": f"{judge['provider']}/{judge['model']}", "report": report, "samples": samples}, indent=2), encoding="utf-8")
 
     print(json.dumps(report, indent=2))
     print(f"Details: {out}")
