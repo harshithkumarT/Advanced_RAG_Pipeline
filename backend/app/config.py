@@ -11,6 +11,10 @@ class Settings(BaseSettings):
 
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.8-flash"
+    # Used for the second attempt when the main model fails or is overloaded. "" = retry the main model.
+    gemini_fallback_model: str = "gemini-3.5-flash-lite"
+    gemini_timeout_s: int = 30  # per attempt; two attempts must fit inside the web proxy's 120 s
+    judge_model: str = ""  # Ragas judge; "" = use gemini_model
 
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
     reranker_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"

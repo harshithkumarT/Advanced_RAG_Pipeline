@@ -83,7 +83,10 @@ Set in `backend/.env` or the environment.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `GEMINI_API_KEY` | none | Required for answers and for the Ragas evaluation |
-| `GEMINI_MODEL` | `gemini-3.8-flash` | Model used for answers, rewriting and judging |
+| `GEMINI_MODEL` | `gemini-3.8-flash` | Model used for answers and for rewriting follow-up questions |
+| `GEMINI_FALLBACK_MODEL` | `gemini-3.5-flash-lite` | Used for the second attempt when the main model fails or is overloaded |
+| `GEMINI_TIMEOUT_S` | `30` | Time limit per model request |
+| `JUDGE_MODEL` | same as `GEMINI_MODEL` | Model that scores answers in the Ragas evaluation |
 | `ABSTAIN_THRESHOLD` | `-1.5` | Reranker score below which the assistant refuses |
 | `CHROMA_DIR` | `chroma_db` | Vector index |
 | `STORAGE_DIR` | `storage` | Catalog, uploads, feedback log |
@@ -145,6 +148,22 @@ cd backend
 python -m evals.retrieval_eval     # no API key needed
 python -m evals.run_ragas          # needs GEMINI_API_KEY; --limit N for a quick run
 ```
+
+With Docker (the key is read from `backend/.env`; the index is built inside the
+container, so the local one is left alone):
+
+```bash
+docker run --rm -v "$PWD/backend:/srv" -v ragdocs-models:/models -w /srv \
+  -e CHROMA_DIR=/tmp/chroma -e STORAGE_DIR=/tmp/storage \
+  ragdocs-dev python -m evals.run_ragas --limit 5
+```
+
+`run_ragas` makes a few hundred model requests for the whole dataset (one answer plus
+about ten judge calls per question). A free-tier Gemini key has a per-model daily
+request cap far below that (20 a day for `gemini-3.8-flash` when this was written), so
+a full run needs a paid key. Short per-minute limits are waited out automatically; when
+the daily cap is reached the run stops at once, saves what it has, and exits with
+code 3 instead of reporting the missing scores as failures.
 
 - **`retrieval_eval`** reports how often the right section is retrieved (hit rate),
   how high it ranks (MRR), and how often the refusal gate makes the right call.

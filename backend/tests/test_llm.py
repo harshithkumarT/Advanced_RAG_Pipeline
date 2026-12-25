@@ -63,3 +63,36 @@ def test_text_generation_retries_once_then_raises():
     with pytest.raises(GenerationError):
         model.generate_text("p")
     assert len(stub.calls) == 2
+
+
+# --- found with a real key: the primary model can be overloaded for minutes ---
+
+def test_second_attempt_goes_to_the_fallback_model():
+    client = StubClient(RuntimeError("503 UNAVAILABLE"), '{"ok": true}')
+    model = GeminiLLM("key", "primary-x", fallback_model="backup-y", client=client)
+    assert model.generate_json("p", {}) == {"ok": True}
+    assert [call["model"] for call in client.models.calls] == ["primary-x", "backup-y"]
+
+
+def test_without_a_fallback_the_same_model_is_retried():
+    client = StubClient(RuntimeError("503"), "fine")
+    assert GeminiLLM("key", "primary-x", client=client).generate_text("p") == "fine"
+    assert [call["model"] for call in client.models.calls] == ["primary-x", "primary-x"]
+
+
+def test_overload_is_reported_as_busy_not_as_a_class_name():
+    class ServerError(Exception):
+        pass
+
+    client = StubClient(ServerError("503 UNAVAILABLE"), ServerError("504 DEADLINE_EXCEEDED"))
+    with pytest.raises(GenerationError, match="busy"):
+        GeminiLLM("key", "primary-x", client=client).generate_text("p")
+
+
+def test_settings_carry_fallback_judge_and_timeout_defaults():
+    from app.config import Settings
+
+    s = Settings(_env_file=None)
+    assert s.gemini_fallback_model == "gemini-3.5-flash-lite"
+    assert s.gemini_timeout_s == 30
+    assert s.judge_model == ""

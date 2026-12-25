@@ -87,4 +87,7 @@ def build_pipeline(settings: Settings) -> tuple["Pipeline", "IndexService"]:  # 
     store = VectorStore(settings.chroma_dir, settings.collection_name, make_embedder(settings))
     index = IndexService(settings, catalog, store)
     retriever = Retriever(index, catalog, CrossEncoderReranker(settings.reranker_model), settings)
-    return Pipeline(retriever, GeminiLLM(settings.gemini_api_key, settings.gemini_model)), index
+    return Pipeline(retriever, GeminiLLM(
+        settings.gemini_api_key, settings.gemini_model,
+        fallback_model=settings.gemini_fallback_model, timeout_s=settings.gemini_timeout_s,
+    )), index

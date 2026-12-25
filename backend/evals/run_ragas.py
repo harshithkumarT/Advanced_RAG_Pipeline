@@ -4,13 +4,15 @@
     python -m evals.run_ragas --limit 5  # quick look
 
 Needs GEMINI_API_KEY. Exit codes: 0 all thresholds met, 1 below a threshold,
-2 not configured.
+2 not configured, 3 stopped early because the key's request quota ran out.
 """
 
 import argparse
 import asyncio
 import json
+import re
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -19,7 +21,84 @@ from evals.retrieval_eval import HERE, THRESHOLDS, load_rows
 RESULTS = HERE / "results"
 METRICS = ["faithfulness", "answer_relevancy", "context_precision", "context_recall"]
 GEMINI_OPENAI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/openai/"
-CONCURRENCY = 4
+CONCURRENCY = 2  # judge calls in flight; low on purpose, free-tier keys are rate limited
+MAX_ATTEMPTS = 7
+BASE_DELAY_S = 5.0
+MAX_WAIT_S = 120.0  # an API "retry in" longer than this is an exhausted quota, not a busy minute
+_TRANSIENT = ("429", "resource_exhausted", "ratelimit", "rate limit", "503", "504", "unavailable",
+              "deadline", "timed out", "timeout", "busy")
+
+
+class QuotaExhausted(Exception):
+    """The key's request allowance for a model is used up; waiting a few minutes will not help."""
+
+
+def error_detail(exc: BaseException) -> str:
+    """Everything the error and the errors it wraps have to say. The wrapper Ragas raises
+    reads only "Error code: 429"; the quota that was hit is in the response body of the
+    error underneath it."""
+    parts: list[str] = []
+    seen: set[int] = set()
+    todo: list = [exc]
+    while todo and len(seen) < 25:
+        current = todo.pop()
+        if not isinstance(current, BaseException) or id(current) in seen:
+            continue
+        seen.add(id(current))
+        parts.append(f"{type(current).__name__} {current}")
+        if getattr(current, "body", None):
+            parts.append(str(current.body))
+        todo += [current.__cause__, current.__context__]
+        todo += [getattr(attempt, "exception", None) for attempt in getattr(current, "failed_attempts", None) or []]
+    return " ".join(parts)
+
+
+def is_transient(exc: BaseException) -> bool:
+    """Rate limits, overload and timeouts: worth waiting for. Anything else is a real failure."""
+    text = error_detail(exc).lower()
+    return any(marker in text for marker in _TRANSIENT)
+
+
+def retry_hint_s(exc: BaseException) -> float | None:
+    """How long the API says to wait, from `"retryDelay": "32s"` or "Please retry in 4h45m23.9s"."""
+    text = error_detail(exc)
+    if found := re.search(r"retryDelay\W+(\d+(?:\.\d+)?)s", text):
+        return float(found.group(1))
+    if found := re.search(r"retry in (?:(\d+)h)?(?:(\d+)m(?!s))?(\d+(?:\.\d+)?)s", text):
+        hours, minutes, seconds = found.groups()
+        return int(hours or 0) * 3600 + int(minutes or 0) * 60 + float(seconds)
+    return None
+
+
+def _duration(seconds: float) -> str:
+    hours, minutes = int(seconds // 3600), int(seconds % 3600 // 60)
+    return f"{hours} h {minutes} min" if hours else f"{max(minutes, 1)} min"
+
+
+def next_wait(exc: BaseException, attempt: int, base_delay: float = BASE_DELAY_S) -> float | None:
+    """Seconds to wait before trying again after failed attempt number `attempt`, or None
+    when the error is not worth retrying. Raises QuotaExhausted for a per-day limit, or
+    when the API asks for a longer wait than a run should sit through."""
+    if not is_transient(exc):
+        return None
+    hint = retry_hint_s(exc)
+    if "perday" in error_detail(exc).lower() or (hint is not None and hint > MAX_WAIT_S):
+        resets = f"; it resets in about {_duration(hint)}" if hint else ""
+        raise QuotaExhausted(f"the API key's request quota for this model is used up{resets}") from exc
+    return max(base_delay * 2 ** (attempt - 1), hint or 0.0)
+
+
+async def call_with_backoff(call, sleep=asyncio.sleep, base_delay: float = BASE_DELAY_S, max_attempts: int = MAX_ATTEMPTS):
+    """Await `call()`; on a transient error wait base_delay, 2x, 4x, ... (or as long as
+    the API asks, if longer) and try again. An exhausted quota raises QuotaExhausted at once."""
+    for attempt in range(1, max_attempts + 1):
+        try:
+            return await call()
+        except Exception as exc:
+            wait = next_wait(exc, attempt, base_delay)
+            if wait is None or attempt == max_attempts:
+                raise
+            await sleep(wait)
 
 
 def summarise(samples: list[dict]) -> dict:
@@ -31,6 +110,8 @@ def summarise(samples: list[dict]) -> dict:
 
     errored = [s for s in samples if "pipeline" in s.get("errors", {})]
     report["pipeline_errors"] = len(errored)
+    # True when the run was cut short by the key's quota: the scores above are then partial.
+    report["quota_exhausted"] = any(s.get("quota_exhausted") for s in samples)
     correct = sum(
         1 for s in samples if s["answered"] == s["expected_answerable"] and "pipeline" not in s.get("errors", {})
     )
@@ -70,7 +151,7 @@ def build_judge(settings):
     )
 
     client = AsyncOpenAI(api_key=settings.gemini_api_key, base_url=GEMINI_OPENAI_ENDPOINT)
-    llm = llm_factory(settings.gemini_model, provider="openai", client=client)
+    llm = llm_factory(settings.judge_model or settings.gemini_model, provider="openai", client=client)
     embeddings = HuggingFaceEmbeddings(model=settings.embedding_model, device="cpu")
     return {
         "faithfulness": Faithfulness(llm=llm),
@@ -80,8 +161,10 @@ def build_judge(settings):
     }
 
 
-async def _score(judge: dict, sample: dict, gate: asyncio.Semaphore) -> None:
-    """Fill sample['scores']; a metric that errors is recorded as None with the reason."""
+async def _score(judge: dict, sample: dict, gate: asyncio.Semaphore, stop: asyncio.Event) -> None:
+    """Fill sample['scores']; a metric that errors is recorded as None with the reason.
+    `stop` is set by the first call that finds the judge's quota used up; every call
+    after that is skipped instead of being sent to fail the same way."""
     question, response = sample["question"], sample["response"]
     contexts, reference = sample["contexts"], sample["reference"]
     calls = {
@@ -92,16 +175,27 @@ async def _score(judge: dict, sample: dict, gate: asyncio.Semaphore) -> None:
     }
     for name, call in calls.items():
         async with gate:
+            if stop.is_set():
+                sample["scores"][name] = None
+                sample["quota_exhausted"] = True
+                sample.setdefault("errors", {})[name] = "skipped: judge quota used up"
+                continue
             try:
-                result = await call(judge[name])
+                result = await call_with_backoff(lambda: call(judge[name]))
                 sample["scores"][name] = float(result.value)
+            except QuotaExhausted as exc:
+                stop.set()
+                sample["scores"][name] = None
+                sample["quota_exhausted"] = True
+                sample.setdefault("errors", {})[name] = f"QuotaExhausted: {exc}"
             except Exception as exc:  # one bad judge call must not sink the run
                 sample["scores"][name] = None
                 sample.setdefault("errors", {})[name] = f"{type(exc).__name__}: {exc}"[:300]
 
 
-def collect(pipeline, rows: list[dict]) -> list[dict]:
-    """Run every question through the real pipeline."""
+def collect(pipeline, rows: list[dict], sleep=time.sleep) -> list[dict]:
+    """Run every question through the real pipeline. Stops early, with the failing
+    question as the last sample, when the answer model's quota is used up."""
     from app.generation.llm import GenerationError
 
     samples = []
@@ -111,11 +205,27 @@ def collect(pipeline, rows: list[dict]) -> list[dict]:
             "expected_answerable": row["answerable"], "answered": False, "response": "",
             "contexts": [], "claims": 0, "unsupported_claims": 0, "scores": {},
         }
-        try:
-            final = [e for e in pipeline.run(row["question"]) if e["type"] == "answer"][-1]
-        except GenerationError as exc:
-            sample["errors"] = {"pipeline": str(exc)}
+        final, problem = None, None
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            try:
+                final = [e for e in pipeline.run(row["question"]) if e["type"] == "answer"][-1]
+                break
+            except GenerationError as exc:
+                problem = exc
+                try:
+                    wait = next_wait(exc, attempt)
+                except QuotaExhausted as quota:
+                    problem = quota
+                    sample["quota_exhausted"] = True
+                    break
+                if wait is None or attempt == MAX_ATTEMPTS:
+                    break
+                sleep(wait)
+        if final is None:
+            sample["errors"] = {"pipeline": str(problem)}
             samples.append(sample)
+            if sample.get("quota_exhausted"):
+                break
             continue
         answer = final["answer"]
         sample["answered"] = answer["answerable"]
@@ -128,9 +238,9 @@ def collect(pipeline, rows: list[dict]) -> list[dict]:
 
 
 async def score_all(judge: dict, samples: list[dict]) -> None:
-    gate = asyncio.Semaphore(CONCURRENCY)
+    gate, stop = asyncio.Semaphore(CONCURRENCY), asyncio.Event()
     scorable = [s for s in samples if s["expected_answerable"] and s["answered"] and s["contexts"]]
-    await asyncio.gather(*(_score(judge, s, gate) for s in scorable))
+    await asyncio.gather(*(_score(judge, s, gate, stop) for s in scorable))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -158,10 +268,18 @@ def main(argv: list[str] | None = None) -> int:
     RESULTS.mkdir(exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out = RESULTS / f"{stamp}.json"
-    out.write_text(json.dumps({"model": settings.gemini_model, "report": report, "samples": samples}, indent=2), encoding="utf-8")
+    out.write_text(json.dumps({"model": settings.gemini_model, "judge": settings.judge_model or settings.gemini_model, "report": report, "samples": samples}, indent=2), encoding="utf-8")
 
     print(json.dumps(report, indent=2))
     print(f"Details: {out}")
+    if report["quota_exhausted"]:
+        print(
+            f"INCOMPLETE: the API key's request quota ran out after {len(samples)} of {len(rows)} questions, "
+            "so the scores above are partial and were not checked against the thresholds. "
+            "Run again when the quota resets, or use a key with a higher limit.",
+            file=sys.stderr,
+        )
+        return 3
     failures = below(report, json.loads(THRESHOLDS.read_text()))
     for failure in failures:
         print("BELOW THRESHOLD", failure, file=sys.stderr)
